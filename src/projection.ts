@@ -3,6 +3,11 @@ export interface Point2D {
   y: number;
 }
 
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
 export interface SpiderfyOffset {
   dx: number;
   dy: number;
@@ -42,6 +47,28 @@ export function worldY(lat: number): number {
  */
 export function latLngToWorld(lat: number, lng: number): Point2D {
   return { x: worldX(lng), y: worldY(lat) };
+}
+
+/**
+ * Unprojects Web Mercator world X (`[0, 256]`) back to WGS84 longitude.
+ */
+export function worldToLng(wx: number): number {
+  return (wx / TILE_SIZE) * 360 - 180;
+}
+
+/**
+ * Unprojects Web Mercator world Y (`[0, 256]`) back to WGS84 latitude.
+ */
+export function worldToLat(wy: number): number {
+  const y = 0.5 - wy / TILE_SIZE;
+  return (Math.atan(Math.sinh(y * 2 * Math.PI)) * 180) / Math.PI;
+}
+
+/**
+ * Unprojects Web Mercator world coordinates `(wx, wy)` at zoom 0 back to WGS84 `{ lat, lng }`.
+ */
+export function worldToLatLng(wx: number, wy: number): LatLng {
+  return { lat: worldToLat(wy), lng: worldToLng(wx) };
 }
 
 /**

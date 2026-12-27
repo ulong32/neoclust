@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  type BBox,
   ClusterIndex,
   type ClusterPoint,
   type ClusterReducer,
   computeConvexHull,
   latLngToWorld,
+  worldToLatLng,
 } from "../src/index.js";
 
 interface TestSpot extends ClusterPoint<number> {
@@ -18,10 +20,20 @@ function makeItem(id: number, lat: number, lng: number, tag?: string, weight = 1
 }
 
 describe("ClusterIndex", () => {
+  it("uses sensible global defaults (minZoom=0, maxZoom=16, radius=50)", () => {
+    const index = new ClusterIndex<TestSpot>([]);
+    expect(index.minZoom).toBe(0);
+    expect(index.maxZoom).toBe(16);
+    expect(index.radius).toBe(50);
+    expect(index.size).toBe(0);
+  });
+
   it("handles empty input cleanly across all lookup APIs", () => {
     const index = new ClusterIndex<TestSpot>([], { minZoom: 4, maxZoom: 19, radius: 50 });
     const bounds = { minLat: 20, maxLat: 46, minLng: 120, maxLng: 150 };
 
+    expect(index.size).toBe(0);
+    expect(index.getItem(1)).toBeUndefined();
     expect(index.getVisibleNodes(8, bounds)).toEqual([]);
     expect(index.getVisibleIds(bounds)).toEqual([]);
     expect(index.getNodeByKey(8, "p:1")).toBeUndefined();
@@ -47,6 +59,10 @@ describe("ClusterIndex", () => {
       makeItem(3, 35.681, 139.767),
     ];
     const index = new ClusterIndex(items, { minZoom: 4, maxZoom: 19, radius: 50 });
+
+    expect(index.size).toBe(3);
+    expect(index.getItem(2)).toBe(items[1]);
+    expect(index.getItem(999)).toBeUndefined();
 
     const allBounds = { minLat: 20, maxLat: 46, minLng: 120, maxLng: 150 };
     const lowNodes = index.getVisibleNodes(8, allBounds);
@@ -87,6 +103,9 @@ describe("ClusterIndex", () => {
     const index = new ClusterIndex(items, { minZoom: 4, maxZoom: 19, radius: 50 });
     const allBounds = { minLat: 30, maxLat: 40, minLng: 130, maxLng: 145 };
 
+    expect(index.size).toBe(3);
+    expect(index.getItem("spot-b")).toBe(items[1]);
+    expect(index.getItem("missing")).toBeUndefined();
     expect(index.getVisibleIds(allBounds)).toEqual(["spot-a", "spot-b", "spot-c"]);
     expect(index.getNodeByKey(19, "p:spot-c")?.item?.id).toBe("spot-c");
     expect(index.getNodeForItemAtZoom("spot-a", 19)?.isCluster).toBe(true);
@@ -130,6 +149,29 @@ describe("ClusterIndex", () => {
     expect(maxZoomCluster.isCluster).toBe(true);
     expect(index.canSplitOnZoom(maxZoomCluster)).toBe(false);
     expect(index.getMaxZoomClusterKey(maxZoomCluster)).toBe(maxZoomCluster.key);
+  });
+
+  it("supports immutable ClusterReducer without clone", () => {
+    const reducer: ClusterReducer<TestSpot, number> = {
+      initial: (item) => item.weight ?? 1,
+      merge: (acc, child) => acc + child,
+    };
+
+    const items = [
+      makeItem(1, 35.0, 135.0, undefined, 2),
+      makeItem(2, 35.001, 135.001, undefined, 5),
+      makeItem(3, 35.002, 135.002, undefined, 11),
+    ];
+    const index = new ClusterIndex(items, { minZoom: 4, maxZoom: 16, radius: 50, reducer });
+
+    expect(index.getNodeForItemAtZoom(1, 16)?.meta).toBe(2);
+    expect(index.getNodeForItemAtZoom(2, 16)?.meta).toBe(5);
+    expect(index.getNodeForItemAtZoom(3, 16)?.meta).toBe(11);
+
+    const cluster = index.getVisibleNodes(6, [130, 30, 140, 40])[0];
+    expect(cluster.isCluster).toBe(true);
+    expect(cluster.count).toBe(3);
+    expect(cluster.meta).toBe(18);
   });
 
   it("supports Copy-on-Write ClusterReducer with isSaturated short-circuiting", () => {
@@ -256,7 +298,34 @@ describe("ClusterIndex", () => {
     expect(cluster.wy).toBeCloseTo(expectedWorld.y, 10);
   });
 
-  it("computes and caches world-coordinate convex hull via getLeafHullWorld", () => {
+  it("supports paginated getLeaves(node, limit, offset) for clusters and single leaves", () => {
+    const items = [
+      makeItem(1, 35.0, 135.0),
+      makeItem(2, 35.001, 135.001),
+      makeItem(3, 35.002, 135.002),
+      makeItem(4, 35.003, 135.003),
+      makeItem(5, 35.004, 135.004),
+    ];
+    const index = new ClusterIndex(items, { minZoom: 4, maxZoom: 16, radius: 50 });
+    const cluster = index.getVisibleNodes(6, [130, 30, 140, 40])[0];
+    const all = index.getLeaves(cluster);
+    expect(all).toHaveLength(5);
+
+    expect(index.getLeaves(cluster, 2, 0)).toEqual(all.slice(0, 2));
+    expect(index.getLeaves(cluster, 2, 2)).toEqual(all.slice(2, 4));
+    expect(index.getLeaves(cluster, 2, 4)).toEqual(all.slice(4, 5));
+    expect(index.getLeaves(cluster, 2, 10)).toEqual([]);
+    expect(index.getLeaves(cluster, 0, 0)).toEqual([]);
+    expect(index.getLeaves(cluster, undefined, 3)).toEqual(all.slice(3));
+
+    const leaf = index.getNodeForItemAtZoom(1, 16)!;
+    expect(index.getLeaves(leaf)).toEqual([items[0]]);
+    expect(index.getLeaves(leaf, 1, 0)).toEqual([items[0]]);
+    expect(index.getLeaves(leaf, 1, 1)).toEqual([]);
+    expect(index.getLeaves(leaf, 0, 0)).toEqual([]);
+  });
+
+  it("computes and caches world-coordinate and lat/lng convex hulls", () => {
     const items = [
       makeItem(1, 35.0, 135.0),
       makeItem(2, 35.0, 135.01),
@@ -282,6 +351,58 @@ describe("ClusterIndex", () => {
         1e-11,
       ),
     );
+
+    const latLngHull = index.getLeafHullLatLng(cluster);
+    expect(latLngHull).toHaveLength(4);
+    for (let i = 0; i < hull1.length; i++) {
+      const expected = worldToLatLng(hull1[i].x, hull1[i].y);
+      expect(latLngHull[i].lat).toBeCloseTo(expected.lat, 10);
+      expect(latLngHull[i].lng).toBeCloseTo(expected.lng, 10);
+    }
+  });
+
+  it("accepts BBox tuples and handles antimeridian-crossing bounds for small and large datasets", () => {
+    // Small (< 64) linear scan path
+    const pacificSmall = [
+      makeItem(1, -18.0, 178.0), // Fiji (inside east side of antimeridian)
+      makeItem(2, -14.0, -172.0), // Samoa (inside west side of antimeridian)
+      makeItem(3, 35.0, 139.0), // Tokyo (outside)
+      makeItem(4, 37.0, -122.0), // SF (outside)
+      makeItem(5, -50.0, 179.0), // outside lat
+    ];
+    const smallIndex = new ClusterIndex(pacificSmall, { minZoom: 0, maxZoom: 16 });
+    const crossBBox: BBox = [170, -30, -170, 30];
+    const crossObj = { minLat: -30, maxLat: 30, minLng: 170, maxLng: -170 };
+
+    expect(smallIndex.getVisibleIds(crossBBox)).toEqual([1, 2]);
+    expect(smallIndex.getVisibleIds(crossObj)).toEqual([1, 2]);
+    expect(
+      smallIndex
+        .getVisibleNodes(16, crossBBox)
+        .map((n) => n.item!.id)
+        .sort((a, b) => a - b),
+    ).toEqual([1, 2]);
+
+    // Large (>= 64) sorted latitude index + bitset scan path
+    const pacificLarge: TestSpot[] = [];
+    for (let i = 0; i < 120; i++) {
+      const lat = -40 + ((i * 29) % 80);
+      const lng = -180 + ((i * 47) % 360);
+      pacificLarge.push(makeItem(i + 1, lat, lng));
+    }
+    const largeIndex = new ClusterIndex(pacificLarge, { minZoom: 0, maxZoom: 16 });
+    const expectedIds = pacificLarge
+      .filter((it) => it.lat >= -30 && it.lat <= 30 && (it.lng >= 170 || it.lng <= -170))
+      .map((it) => it.id);
+
+    expect(largeIndex.getVisibleIds(crossBBox)).toEqual(expectedIds);
+    expect(largeIndex.getVisibleIds(crossObj)).toEqual(expectedIds);
+    expect(
+      largeIndex
+        .getVisibleNodes(16, crossBBox)
+        .map((n) => n.item!.id)
+        .sort((a, b) => a - b),
+    ).toEqual([...expectedIds].sort((a, b) => a - b));
   });
 
   it("uses lazy sorted latitude index for >=64 nodes in getVisibleNodes and matches linear scan", () => {
@@ -312,6 +433,10 @@ describe("ClusterIndex", () => {
         .sort((a, bId) => a - bId);
       expect(actualNodes).toEqual([...expected].sort((a, bId) => a - bId));
       expect(index.getVisibleIds(b)).toEqual(expected);
+
+      // Verify BBox tuple produces identical results
+      const bbox: BBox = [b.minLng, b.minLat, b.maxLng, b.maxLat];
+      expect(index.getVisibleIds(bbox)).toEqual(expected);
     }
   });
 });

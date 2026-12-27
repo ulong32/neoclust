@@ -1,5 +1,12 @@
 import { acquireScratchBuffers, lowerBound, upperBound } from "./clusterScratch.js";
-import { computeConvexHull, type Point2D, worldX, worldY } from "./projection.js";
+import {
+  computeConvexHull,
+  type LatLng,
+  type Point2D,
+  worldToLatLng,
+  worldX,
+  worldY,
+} from "./projection.js";
 
 export type ClusterPointId = number | string;
 
@@ -9,6 +16,11 @@ export interface ClusterBounds {
   minLng: number;
   maxLng: number;
 }
+
+/** GeoJSON / MapLibre style bounding box tuple: `[west, south, east, north]`. */
+export type BBox = readonly [west: number, south: number, east: number, north: number];
+
+export type BoundsInput = ClusterBounds | BBox;
 
 export interface ClusterPoint<TId extends ClusterPointId = ClusterPointId> {
   id: TId;
@@ -21,22 +33,47 @@ export interface ClusterPoint<TId extends ClusterPointId = ClusterPointId> {
 export interface ClusterReducer<TItem extends ClusterPoint, TMeta> {
   /** Creates the initial aggregate metadata for a leaf item. */
   initial(item: TItem): TMeta;
-  /** Clones metadata once on first merge (Copy-on-Write). */
-  clone(acc: TMeta): TMeta;
-  /** Merges `child` metadata into `acc` (may mutate `acc` in place and return it). */
+  /**
+   * Merges `child` metadata into `acc` and returns the combined metadata.
+   * When `clone` is provided, `acc` is cloned once on first merge (Copy-on-Write)
+   * and may be mutated in place. When `clone` is omitted, treat `acc` as immutable
+   * and return a new value (ideal for primitives such as numbers or bitmasks).
+   */
   merge(acc: TMeta, child: TMeta): TMeta;
+  /** Optional Copy-on-Write cloner called once before the first in-place `merge`. */
+  clone?(acc: TMeta): TMeta;
   /** Optional short-circuit predicate when an aggregate reaches a terminal/saturated state. */
   isSaturated?(acc: TMeta): boolean;
 }
 
 export interface ClusterIndexOptions<TItem extends ClusterPoint, TMeta = undefined> {
+  /** Minimum zoom level to build (default: 0). */
   minZoom?: number;
+  /** Maximum zoom level to build (default: 16). */
   maxZoom?: number;
+  /** Clustering radius in pixels (default: 50). */
   radius?: number;
+  /** Optional aggregate metadata reducer. */
   reducer?: ClusterReducer<TItem, TMeta>;
 }
 
 export interface ClusterNode<TItem extends ClusterPoint = ClusterPoint, TMeta = undefined> {
+  readonly key: string;
+  readonly zoom: number;
+  readonly isCluster: boolean;
+  readonly lat: number;
+  readonly lng: number;
+  readonly wx: number;
+  readonly wy: number;
+  readonly count: number;
+  readonly bounds: Readonly<ClusterBounds>;
+  readonly item?: TItem;
+  readonly meta: TMeta;
+  readonly parent?: ClusterNode<TItem, TMeta>;
+  readonly children: readonly ClusterNode<TItem, TMeta>[];
+}
+
+interface MutableClusterNode<TItem extends ClusterPoint, TMeta> {
   key: string;
   zoom: number;
   isCluster: boolean;
@@ -48,8 +85,8 @@ export interface ClusterNode<TItem extends ClusterPoint = ClusterPoint, TMeta = 
   bounds: ClusterBounds;
   item?: TItem;
   meta: TMeta;
-  parent?: ClusterNode<TItem, TMeta>;
-  children: ClusterNode<TItem, TMeta>[];
+  parent?: MutableClusterNode<TItem, TMeta>;
+  children: MutableClusterNode<TItem, TMeta>[];
 }
 
 export interface RevealPlan {
@@ -74,10 +111,22 @@ interface SortedLeafLatIndex {
 
 const SPATIAL_INDEX_THRESHOLD = 64;
 
+function normalizeBounds(input: BoundsInput): ClusterBounds {
+  if (Array.isArray(input)) {
+    return {
+      minLng: input[0],
+      minLat: input[1],
+      maxLng: input[2],
+      maxLat: input[3],
+    };
+  }
+  return input as ClusterBounds;
+}
+
 /**
  * Multi-zoom hierarchical spatial cluster index featuring top-down distance clustering,
- * parent/child tree links, lazy sorted-latitude queries, convex hulls, reveal planning,
- * and Copy-on-Write aggregate reducers.
+ * parent/child tree links, lazy sorted-latitude queries (including antimeridian wrapping),
+ * convex hulls, reveal planning, and optional immutable or Copy-on-Write aggregate reducers.
  */
 export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = undefined> {
   readonly minZoom: number;
@@ -100,8 +149,8 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
   private readonly hullWorldCache = new WeakMap<ClusterNode<TItem, TMeta>, Point2D[]>();
 
   constructor(items: readonly TItem[], options?: ClusterIndexOptions<TItem, TMeta>) {
-    this.minZoom = options?.minZoom ?? 4;
-    this.maxZoom = options?.maxZoom ?? 19;
+    this.minZoom = options?.minZoom ?? 0;
+    this.maxZoom = options?.maxZoom ?? 16;
     this.radius = options?.radius ?? 50;
     this.reducer = options?.reducer;
 
@@ -122,8 +171,18 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
     this.buildHierarchy(leaves);
   }
 
+  /** Total number of indexed leaf items. */
+  get size(): number {
+    return this.leafNodes.length;
+  }
+
+  /** Returns the original indexed item by ID, or `undefined` if not present. */
+  getItem(itemId: TItem["id"]): TItem | undefined {
+    return this.leafById.get(itemId)?.item;
+  }
+
   private buildLeafNodes(items: readonly TItem[]): {
-    leaves: ClusterNode<TItem, TMeta>[];
+    leaves: MutableClusterNode<TItem, TMeta>[];
     minLeafLat: number;
     maxLeafLat: number;
   } {
@@ -131,14 +190,16 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
     const reducer = this.reducer;
     let minLeafLat = Infinity;
     let maxLeafLat = -Infinity;
-    const leaves: ClusterNode<TItem, TMeta>[] = Array.from<ClusterNode<TItem, TMeta>>({
-      length: itemCount,
-    });
+    const leaves: MutableClusterNode<TItem, TMeta>[] = Array.from<MutableClusterNode<TItem, TMeta>>(
+      {
+        length: itemCount,
+      },
+    );
     for (let i = 0; i < itemCount; i++) {
       const item = items[i];
       if (item.lat < minLeafLat) minLeafLat = item.lat;
       if (item.lat > maxLeafLat) maxLeafLat = item.lat;
-      const leaf: ClusterNode<TItem, TMeta> = {
+      const leaf: MutableClusterNode<TItem, TMeta> = {
         key: `p:${item.id}`,
         zoom: this.maxZoom + 1,
         isCluster: false,
@@ -164,7 +225,7 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
     return { leaves, minLeafLat, maxLeafLat };
   }
 
-  private buildHierarchy(initialLevel: ClusterNode<TItem, TMeta>[]): void {
+  private buildHierarchy(initialLevel: MutableClusterNode<TItem, TMeta>[]): void {
     const r = this.radius;
     const r2 = r * r;
     const invR = 1 / r;
@@ -190,8 +251,8 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
     for (let z = this.maxZoom; z >= this.minZoom; z--) {
       stamp++;
       const scale = 2 ** z;
-      const levelNodes: ClusterNode<TItem, TMeta>[] = [];
-      const mergedNodes: ClusterNode<TItem, TMeta>[] = [];
+      const levelNodes: MutableClusterNode<TItem, TMeta>[] = [];
+      const mergedNodes: MutableClusterNode<TItem, TMeta>[] = [];
 
       for (let i = 0; i < prevLevel.length; i++) {
         const child = prevLevel[i];
@@ -247,7 +308,7 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
         } else {
           const key = child.isCluster ? `c:${z}:${clusterSeq++}` : child.key;
           const nodeIdx = levelNodes.length;
-          const node: ClusterNode<TItem, TMeta> = {
+          const node: MutableClusterNode<TItem, TMeta> = {
             key,
             zoom: z,
             isCluster: child.isCluster,
@@ -295,13 +356,13 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
   }
 
   private mergeIntoNode(
-    best: ClusterNode<TItem, TMeta>,
-    child: ClusterNode<TItem, TMeta>,
+    best: MutableClusterNode<TItem, TMeta>,
+    child: MutableClusterNode<TItem, TMeta>,
     zoom: number,
     clusterSeq: number,
     metaOwned: Uint8Array,
     bestIdx: number,
-    mergedNodes: ClusterNode<TItem, TMeta>[],
+    mergedNodes: MutableClusterNode<TItem, TMeta>[],
   ): number {
     if (best.children.length === 1) {
       // Clone bounds once on first merge (Copy-on-Write)
@@ -331,7 +392,7 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
         if (isSat && isSat(child.meta)) {
           best.meta = child.meta;
         } else {
-          if (metaOwned[bestIdx] === 0) {
+          if (reducer.clone && metaOwned[bestIdx] === 0) {
             best.meta = reducer.clone(best.meta);
             metaOwned[bestIdx] = 1;
           }
@@ -368,10 +429,17 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
     bounds: ClusterBounds,
   ): ClusterNode<TItem, TMeta>[] {
     const { minLat, maxLat, minLng, maxLng } = bounds;
+    const wraps = minLng > maxLng;
     const visible: ClusterNode<TItem, TMeta>[] = [];
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
-      if (node.lat >= minLat && node.lat <= maxLat && node.lng >= minLng && node.lng <= maxLng) {
+      if (
+        node.lat >= minLat &&
+        node.lat <= maxLat &&
+        (wraps
+          ? node.lng >= minLng || node.lng <= maxLng
+          : node.lng >= minLng && node.lng <= maxLng)
+      ) {
         visible.push(node);
       }
     }
@@ -381,21 +449,29 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
   private scanLeafIdsInBounds(bounds: ClusterBounds): TItem["id"][] {
     const leaves = this.leafNodes;
     const { minLat, maxLat, minLng, maxLng } = bounds;
+    const wraps = minLng > maxLng;
     const visibleIds: TItem["id"][] = [];
     for (let i = 0; i < leaves.length; i++) {
       const leaf = leaves[i];
-      if (leaf.lat >= minLat && leaf.lat <= maxLat && leaf.lng >= minLng && leaf.lng <= maxLng) {
+      if (
+        leaf.lat >= minLat &&
+        leaf.lat <= maxLat &&
+        (wraps
+          ? leaf.lng >= minLng || leaf.lng <= maxLng
+          : leaf.lng >= minLng && leaf.lng <= maxLng)
+      ) {
         visibleIds.push(leaf.item!.id);
       }
     }
     return visibleIds;
   }
 
-  getVisibleNodes(zoom: number, bounds: ClusterBounds): ClusterNode<TItem, TMeta>[] {
+  getVisibleNodes(zoom: number, boundsInput: BoundsInput): ClusterNode<TItem, TMeta>[] {
     const z = this.clampZoom(zoom);
     const nodes = this.levels.get(z);
     if (!nodes || nodes.length === 0) return [];
 
+    const bounds = normalizeBounds(boundsInput);
     const { minLat, maxLat, minLng, maxLng } = bounds;
     if (nodes.length < SPATIAL_INDEX_THRESHOLD) {
       return this.scanNodesInBounds(nodes, bounds);
@@ -424,10 +500,11 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
 
     const { lats, lngs, nodes: sortedNodes } = sorted;
     const end = upperBound(lats, maxLat);
+    const wraps = minLng > maxLng;
     const visible: ClusterNode<TItem, TMeta>[] = [];
     for (let i = lowerBound(lats, minLat); i < end; i++) {
       const lng = lngs[i];
-      if (lng >= minLng && lng <= maxLng) {
+      if (wraps ? lng >= minLng || lng <= maxLng : lng >= minLng && lng <= maxLng) {
         visible.push(sortedNodes[i]);
       }
     }
@@ -435,13 +512,14 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
   }
 
   /**
-   * Returns IDs of all leaf items inside `bounds`, preserving original input order.
+   * Returns IDs of all leaf items inside `boundsInput`, preserving original input order.
    */
-  getVisibleIds(bounds: ClusterBounds): TItem["id"][] {
+  getVisibleIds(boundsInput: BoundsInput): TItem["id"][] {
     const leaves = this.leafNodes;
     const len = leaves.length;
     if (len === 0) return [];
 
+    const bounds = normalizeBounds(boundsInput);
     const { minLat, maxLat, minLng, maxLng } = bounds;
     if (len < SPATIAL_INDEX_THRESHOLD) {
       return this.scanLeafIdsInBounds(bounds);
@@ -489,6 +567,7 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
       this.visibleBitset = bitset;
     }
 
+    const wraps = minLng > maxLng;
     let matchCount = 0;
     let singleOrigIdx = -1;
     let minWord = bitset.length;
@@ -496,7 +575,7 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
 
     for (let i = start; i < end; i++) {
       const lng = lngs[i];
-      if (lng >= minLng && lng <= maxLng) {
+      if (wraps ? lng >= minLng || lng <= maxLng : lng >= minLng && lng <= maxLng) {
         const oIdx = origIdx[i];
         const wordIdx = oIdx >>> 5;
         bitset[wordIdx] |= 1 << (oIdx & 31);
@@ -544,25 +623,36 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
     return keyMap.get(key);
   }
 
-  getLeaves(node: ClusterNode<TItem, TMeta>): TItem[] {
-    const cached = this.leavesCache.get(node);
-    if (cached) return cached;
-
-    const leaves: TItem[] = [];
-    const stack: ClusterNode<TItem, TMeta>[] = [node];
-    while (stack.length > 0) {
-      const curr = stack.pop()!;
-      if (!curr.isCluster && curr.item) {
-        leaves.push(curr.item);
-        continue;
+  /**
+   * Returns leaf items under `node`. Supports optional pagination via `(limit, offset)`.
+   * When called with no pagination arguments, returns a cached array reference.
+   */
+  getLeaves(node: ClusterNode<TItem, TMeta>, limit?: number, offset = 0): TItem[] {
+    let leaves = this.leavesCache.get(node);
+    if (!leaves) {
+      leaves = [];
+      const stack: ClusterNode<TItem, TMeta>[] = [node];
+      while (stack.length > 0) {
+        const curr = stack.pop()!;
+        if (!curr.isCluster && curr.item) {
+          leaves.push(curr.item);
+          continue;
+        }
+        const children = curr.children;
+        for (let i = children.length - 1; i >= 0; i--) {
+          stack.push(children[i]);
+        }
       }
-      const children = curr.children;
-      for (let i = children.length - 1; i >= 0; i--) {
-        stack.push(children[i]);
-      }
+      this.leavesCache.set(node, leaves);
     }
-    this.leavesCache.set(node, leaves);
-    return leaves;
+
+    if (limit === undefined && offset === 0) {
+      return leaves;
+    }
+    const start = Math.max(0, offset);
+    return limit === undefined
+      ? leaves.slice(start)
+      : leaves.slice(start, start + Math.max(0, limit));
   }
 
   /**
@@ -589,6 +679,19 @@ export class ClusterIndex<TItem extends ClusterPoint = ClusterPoint, TMeta = und
     const hull = computeConvexHull(pts, 1e-11);
     this.hullWorldCache.set(node, hull);
     return hull;
+  }
+
+  /**
+   * Returns the convex hull of all leaf points under `node` as WGS84 `{ lat, lng }` vertices,
+   * suitable for MapLibre GeoJSON polygons or Leaflet `L.polygon`.
+   */
+  getLeafHullLatLng(node: ClusterNode<TItem, TMeta>): LatLng[] {
+    const worldHull = this.getLeafHullWorld(node);
+    const out: LatLng[] = Array.from<LatLng>({ length: worldHull.length });
+    for (let i = 0; i < worldHull.length; i++) {
+      out[i] = worldToLatLng(worldHull[i].x, worldHull[i].y);
+    }
+    return out;
   }
 
   getAncestorAtZoom(

@@ -8,6 +8,9 @@ import {
   latLngToPixel,
   latLngToWorld,
   metersPerPixel,
+  worldToLat,
+  worldToLatLng,
+  worldToLng,
   worldToPixel,
 } from "../src/projection.js";
 
@@ -21,6 +24,29 @@ describe("projection utilities", () => {
     const pZoom4 = latLngToPixel(0, 0, 4);
     expect(pZoom4).toEqual({ x: 128 * 16, y: 128 * 16 });
     expect(worldToPixel(128, 128, 4)).toEqual(pZoom4);
+  });
+
+  it("inverts Web Mercator world coordinates back to lat/lng accurately", () => {
+    const samples: Array<[number, number]> = [
+      [0, 0],
+      [35.6812, 139.7671],
+      [-33.8688, -70.6693],
+      [10, 180],
+      [10, -180],
+    ];
+    for (const [lat, lng] of samples) {
+      const w = latLngToWorld(lat, lng);
+      expect(worldToLat(w.y)).toBeCloseTo(lat, 9);
+      expect(worldToLng(w.x)).toBeCloseTo(lng, 9);
+      const back = worldToLatLng(w.x, w.y);
+      expect(back.lat).toBeCloseTo(lat, 9);
+      expect(back.lng).toBeCloseTo(lng, 9);
+    }
+
+    const north = latLngToWorld(90, 0);
+    expect(worldToLat(north.y)).toBeCloseTo(MAX_LAT, 6);
+    const south = latLngToWorld(-90, 0);
+    expect(worldToLat(south.y)).toBeCloseTo(-MAX_LAT, 6);
   });
 
   it("clamps ±90° latitudes to MAX_LAT and preserves north/south and east/west symmetry", () => {
