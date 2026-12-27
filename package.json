@@ -1,0 +1,49 @@
+{
+  "name": "neoclust",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency hierarchical Web Mercator spatial clustering engine with TypedArray scratch buffers, convex hulls, and spiderfy geometry",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./overlay": {
+      "types": "./dist/overlay.d.mts",
+      "import": "./dist/overlay.mjs"
+    }
+  },
+  "scripts": {
+    "build": "vp pack",
+    "check": "vp check",
+    "test": "vp test --run",
+    "test:watch": "vp test",
+    "test:coverage": "vp test --run --coverage"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@vitest/coverage-v8": "catalog:",
+    "typescript": "^7.1.2",
+    "vite": "catalog:",
+    "vite-plus": "catalog:",
+    "vitest": "catalog:"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.25.1",
+      "onFail": "download"
+    },
+    "runtime": {
+      "name": "node",
+      "version": "26.15.1",
+      "onFail": "download"
+    }
+  }
+}
