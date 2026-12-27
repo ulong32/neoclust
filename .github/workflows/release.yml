@@ -3,23 +3,43 @@ name: Release
 on:
   release:
     types: [published]
-  workflow_dispatch:
 
-permissions:
-  contents: read
-  id-token: write
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
 
 jobs:
   publish:
     name: Publish to npm
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v6
-
-      - uses: voidzero-dev/setup-vp@v1.23.1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          cache: true
+          persist-credentials: false
+
+      - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
+        with:
+          cache: false
+
+      - name: Verify release tag matches package.json version
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const expected = `v${pkg.version}`;
+            const actual = process.env.GITHUB_REF_NAME;
+            if (actual !== expected) {
+              console.error(`Tag mismatch: expected ${expected}, got ${actual}`);
+              process.exit(1);
+            }
+          '
 
       - name: Format & lint
         run: vp check
