@@ -24,7 +24,8 @@
     "check": "vp check",
     "test": "vp test --run",
     "test:watch": "vp test",
-    "test:coverage": "vp test --run --coverage"
+    "test:coverage": "vp test --run --coverage",
+    "bench": "vp pack && node scripts/bench.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
