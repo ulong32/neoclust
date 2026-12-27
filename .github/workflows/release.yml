@@ -44,14 +44,14 @@ jobs:
       - name: Format & lint
         run: vp check
 
-      - name: Typecheck
-        run: pnpm run typecheck
-
       - name: Run unit tests
         run: vp test --run
 
       - name: Build package
         run: vp pack
+
+      - name: Typecheck
+        run: pnpm run typecheck
 
       - name: Publish to npm with provenance
         run: pnpm publish --provenance --access public --no-git-checks
