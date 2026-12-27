@@ -59,7 +59,7 @@
     "test:watch": "vp test",
     "test:coverage": "vp test --run --coverage",
     "bench": "vp pack && node scripts/bench.ts",
-    "prepublishOnly": "vp check && pnpm run typecheck && vp test --run && vp pack"
+    "prepublishOnly": "vp check && vp test --run && vp pack && pnpm run typecheck"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
