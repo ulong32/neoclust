@@ -1,14 +1,43 @@
 {
   "name": "neoclust",
   "version": "0.1.0",
-  "private": true,
   "description": "Zero-dependency hierarchical Web Mercator spatial clustering engine with TypedArray scratch buffers, convex hulls, and spiderfy geometry",
+  "keywords": [
+    "clustering",
+    "convex-hull",
+    "geospatial",
+    "gis",
+    "leaflet",
+    "map",
+    "maplibre",
+    "marker-clustering",
+    "spatial-clustering",
+    "spiderfy",
+    "supercluster",
+    "typescript",
+    "web-mercator",
+    "zero-dependency"
+  ],
+  "homepage": "https://github.com/ulong32/neoclust#readme",
+  "bugs": {
+    "url": "https://github.com/ulong32/neoclust/issues"
+  },
   "license": "MIT",
+  "author": {
+    "name": "ulong32",
+    "url": "https://github.com/ulong32"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ulong32/neoclust.git"
+  },
   "files": [
     "dist"
   ],
   "type": "module",
   "sideEffects": false,
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
   "exports": {
     ".": {
       "types": "./dist/index.d.mts",
@@ -19,13 +48,18 @@
       "import": "./dist/overlay.mjs"
     }
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "vp pack",
     "check": "vp check",
+    "typecheck": "tsc --noEmit",
     "test": "vp test --run",
     "test:watch": "vp test",
     "test:coverage": "vp test --run --coverage",
-    "bench": "vp pack && node scripts/bench.ts"
+    "bench": "vp pack && node scripts/bench.ts",
+    "prepublishOnly": "vp check && pnpm run typecheck && vp test --run && vp pack"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

@@ -1,5 +1,9 @@
 # neoclust
 
+[![CI](https://github.com/ulong32/neoclust/actions/workflows/ci.yml/badge.svg)](https://github.com/ulong32/neoclust/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/neoclust.svg)](https://www.npmjs.com/package/neoclust)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 Zero-dependency hierarchical Web Mercator spatial clustering engine built with reusable TypedArray scratch buffers, parent/child zoom trees, convex hull caching, and spiderfy geometry.
 
 ## Highlights
@@ -10,6 +14,14 @@ Zero-dependency hierarchical Web Mercator spatial clustering engine built with r
 - **Fast spatial queries**: Accepts `{ minLat, maxLat, minLng, maxLng }` or GeoJSON `[west, south, east, north]` `BBox` tuples with antimeridian (`minLng > maxLng`) wrapping, lazy sorted-latitude `Float64Array` indexing, and `Uint32Array` bitset order restoration (`getVisibleIds`).
 - **Flexible aggregate reducer**: Optional `ClusterReducer<TItem, TMeta>` supports simple 2-line immutable reducers (`initial` + `merge`) or zero-allocation Copy-on-Write reducers (`clone` + `isSaturated`).
 - **Convex hulls & overlay geometry**: Both world-space (`getLeafHullWorld`) and WGS84 (`getLeafHullLatLng`) convex hulls, plus `neoclust/overlay` helpers for hover polygons, circular spiderfy layouts, and zoom merge-out vectors.
+
+## Installation
+
+```bash
+npm install neoclust
+# or
+pnpm add neoclust
+```
 
 ## Quick Start
 
@@ -40,12 +52,22 @@ const plan = index.getRevealPlan(1, 8);
 const hullLatLng = index.getLeafHullLatLng(nodes[0]);
 ```
 
+## Entry Points
+
+- **`neoclust`**: `ClusterIndex`, `releaseScratchBuffers`, Web Mercator projection utilities (`latLngToWorld`, `worldToLat`, `worldToLng`, `worldToLatLng`, `latLngToPixel`, `worldToPixel`, `metersPerPixel`), `computeConvexHull`, and `computeCircleSpiderfyOffsets`.
+- **`neoclust/overlay`**: Framework-agnostic overlay geometry helpers (`computeHoverHull`, `computeSpiderfiedData`, `computeMergingOutNodes`, `collectNodeKeys`, `snapHalfPx`).
+
 ## Development
 
 ```bash
 vp install
-vp test --run
 vp check
+pnpm run typecheck
+vp test --run
 vp pack
-pnpm bench
+pnpm run bench
 ```
+
+## License
+
+[MIT](./LICENSE) © [ulong32](https://github.com/ulong32)
