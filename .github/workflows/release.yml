@@ -54,6 +54,13 @@ jobs:
         run: pnpm run typecheck
 
       - name: Publish to npm with provenance
-        run: pnpm publish --provenance --access public --no-git-checks
+        run: |
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/.npmrc"
+            chmod 600 "$RUNNER_TEMP/.npmrc"
+            pnpm publish --provenance --access public --no-git-checks --ignore-scripts --npmrc-auth-file "$RUNNER_TEMP/.npmrc"
+          else
+            pnpm publish --provenance --access public --no-git-checks --ignore-scripts
+          fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
