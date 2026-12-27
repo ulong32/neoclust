@@ -1,6 +1,6 @@
 {
   "name": "neoclust",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency hierarchical Web Mercator spatial clustering engine with TypedArray scratch buffers, convex hulls, and spiderfy geometry",
   "keywords": [
     "clustering",
@@ -81,5 +81,6 @@
       "version": "26.15.1",
       "onFail": "download"
     }
-  }
+  },
+  "readmeFilename": "README.md"
 }
